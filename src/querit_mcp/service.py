@@ -15,7 +15,7 @@ from querit_mcp.config import Settings
 from querit_mcp.errors import FreeTierLimitError, FreeTierUnavailableError, QueritMCPError, UpstreamError
 from querit_mcp.limiter import FreeTierLimiter
 from querit_mcp.logging_config import log_event, safe_request_id
-from querit_mcp.models import ContentsOutput, SearchOutput
+from querit_mcp.models import ContentsOutput, HighlightsOptions, SearchOutput
 from querit_mcp.transform import map_contents_response, map_search_response
 
 _DOMAIN_PATTERN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
@@ -62,6 +62,11 @@ class QueritService:
         exclude_domains: Sequence[str] | None,
         date_range: str | None,
         countries: Sequence[str] | None,
+        highlights: bool | HighlightsOptions | None = None,
+        max_content_chars: int | None = None,
+        vertical: str | None = None,
+        resource_tags: Sequence[str] | None = None,
+        rank_preference: str | None = None,
     ) -> SearchOutput:
         started_at = time.perf_counter()
         credential: Credential | None = None
@@ -82,7 +87,8 @@ class QueritService:
                         f"{self.settings.mcp_free_search_max_count} and chunks_per_doc=1. "
                         "Add a Querit API Key for more."
                     )
-                await self._consume_free_credits(headers, 1)
+                if highlights:
+                    raise FreeTierLimitError("Add a Querit API Key to request search highlights.")
 
             payload: dict[str, Any] = {
                 "query": query,
@@ -97,14 +103,39 @@ class QueritService:
                 date_range=date_range,
                 countries=countries,
             )
+            if vertical is not None:
+                filters["vertical"] = vertical
+            if resource_tags:
+                if vertical != "code":
+                    raise QueritMCPError("resource_tags requires vertical='code'")
+                filters["resourceTags"] = {"include": list(resource_tags)}
             if filters:
                 payload["filters"] = filters
+            if rank_preference is not None:
+                if vertical == "code":
+                    raise QueritMCPError("rank_preference cannot be used with vertical='code'")
+                payload["rank"] = {"preference": rank_preference}
+            if highlights:
+                payload["highlights"] = (
+                    highlights.model_dump(by_alias=True, exclude_none=True)
+                    if isinstance(highlights, HighlightsOptions)
+                    else True
+                )
+            if max_content_chars is not None:
+                if not include_content:
+                    raise QueritMCPError("max_content_chars requires include_content=true")
+                self._validate_content_limit(max_content_chars)
+                # Request one extra character so the mapper can detect truncation.
+                payload["contentMaxChars"] = max_content_chars + 1
+
+            if credential.mode is AuthMode.ANONYMOUS_FREE:
+                await self._consume_free_credits(headers, 1)
 
             body = await self.api_client.post("/v1/search", payload, credential, request_id=request_id)
             output = map_search_response(
                 body,
                 request_query=query,
-                max_item_content_chars=self.settings.max_item_content_chars,
+                max_item_content_chars=max_content_chars or self.settings.max_item_content_chars,
                 max_response_chars=self.settings.max_response_chars,
             )
         except Exception as exc:
@@ -143,18 +174,23 @@ class QueritService:
         urls: Sequence[str],
         format: str,
         crawl_timeout: int,
-        max_content_chars: int,
+        max_content_chars: int | None = None,
+        highlights: HighlightsOptions | None = None,
     ) -> ContentsOutput:
         started_at = time.perf_counter()
         credential: Credential | None = None
         try:
             normalized_urls = [self._validate_url(url) for url in urls]
             credential = select_credential(headers, self.settings)
-            if max_content_chars > self.settings.max_item_content_chars:
-                raise QueritMCPError(
-                    f"max_content_chars cannot exceed the server limit of {self.settings.max_item_content_chars}"
-                )
+            if max_content_chars is None:
+                if credential.mode is AuthMode.ANONYMOUS_FREE:
+                    max_content_chars = min(self.settings.mcp_free_contents_max_chars, 100_000)
+                else:
+                    max_content_chars = min(8_000, self.settings.max_item_content_chars)
+            self._validate_content_limit(max_content_chars)
             if credential.mode is AuthMode.ANONYMOUS_FREE:
+                if highlights is not None:
+                    raise FreeTierLimitError("Add a Querit API Key to request contents highlights.")
                 if (
                     len(normalized_urls) > self.settings.mcp_free_contents_max_urls
                     or max_content_chars > self.settings.mcp_free_contents_max_chars
@@ -166,12 +202,16 @@ class QueritService:
                     )
                 await self._consume_free_credits(headers, 2 * len(normalized_urls))
 
-            payload = {
+            payload: dict[str, Any] = {
                 "urls": normalized_urls,
                 "format": format,
                 "crawlTimeout": crawl_timeout,
                 "extrasMeta": True,
+                # Request one extra character so the mapper can detect truncation.
+                "contentMaxChars": max_content_chars + 1,
             }
+            if highlights is not None:
+                payload["highlights"] = highlights.model_dump(by_alias=True, exclude_none=True)
             body = await self.api_client.post("/v1/contents", payload, credential, request_id=request_id)
             output = map_contents_response(
                 body,
@@ -205,6 +245,12 @@ class QueritService:
             response_truncated=output.response_truncated,
         )
         return output
+
+    def _validate_content_limit(self, limit: int) -> None:
+        if limit > self.settings.max_item_content_chars:
+            raise QueritMCPError(
+                f"max_content_chars cannot exceed the server limit of {self.settings.max_item_content_chars}"
+            )
 
     @staticmethod
     def _duration_ms(started_at: float) -> float:

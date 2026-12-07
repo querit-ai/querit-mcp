@@ -238,7 +238,7 @@ For example, the VS Code form is:
 
 | Tool | Description |
 | --- | --- |
-| `querit_search` | Search the live web with optional language, domain, date, and country filters. |
+| `querit_search` | Search the live web with optional filters, ranking preferences, and query-focused highlights. |
 | `querit_contents` | Retrieve clean Markdown, text, or HTML and metadata for known webpage URLs. |
 
 Both tools are declared read-only, idempotent, and open-world. Their structured results contain
@@ -252,13 +252,18 @@ Use search for current facts, sources, news, products, and technical documentati
 | --- | --- | --- |
 | `query` | required | Search query or question, up to 2,000 characters. |
 | `count` | `5` | Number of results, from 1 to 100. Anonymous maximum: 5. |
-| `chunks_per_doc` | `1` | Content chunks per result, from 1 to 3. Anonymous calls require 1. |
+| `chunks_per_doc` | `1` | Legacy content chunks per result, from 1 to 3. Prefer `highlights` for relevant passages. Anonymous calls require 1. |
 | `include_content` | `false` | Include content sentences; requires a user-provided Querit API Key. |
 | `languages` | none | Languages to include, such as `english`, `japanese`, or `spanish`. |
 | `include_domains` | none | Hostnames to include, without a scheme, port, or path. |
 | `exclude_domains` | none | Hostnames to exclude, without a scheme, port, or path. |
 | `date_range` | none | Relative range (`d7`, `w2`, `m3`, `y1`) or `YYYY-MM-DDtoYYYY-MM-DD`. |
 | `countries` | none | Countries to include, such as `united states`, `germany`, or `japan`. |
+| `vertical` | none | Restrict results to `code` or `finance`. |
+| `resource_tags` | none | Match `github` or `qa` resources in the `code` vertical. |
+| `rank_preference` | none | Boost `relevance` or `freshness`. Unavailable in the `code` vertical. |
+| `highlights` | none | Request relevant passages with `true` or an object such as `{"query":"release date","max_characters":500}`. The optional limit is 100–8,000 characters per passage. Requires a user-provided Querit API Key. |
+| `max_content_chars` | deployment limit | Limit content sentences per result when `include_content=true`. The tool accepts 1–100,000 characters, subject to the deployment limit. |
 
 ### `querit_contents`
 
@@ -269,8 +274,11 @@ Use contents after search when the full text of selected sources is needed.
 | `urls` | required | One to ten HTTP/HTTPS URLs. Anonymous maximum: 3. |
 | `format` | `markdown` | Output format: `markdown`, `text`, or `html`. |
 | `crawl_timeout` | `10` | Upstream crawl timeout from 1 to 60 seconds. Anonymous maximum: 15. |
-| `max_content_chars` | `8000` | Maximum content per page. Anonymous maximum: 4,000. |
+| `max_content_chars` | `4000` anonymous, `8000` BYOK | Maximum content per page. The default and maximum may vary with deployment settings. |
+| `highlights` | none | Extract relevant passages using optional `query` and `max_characters` fields. The optional limit is 100–8,000 total highlight characters per URL. Requires a user-provided Querit API Key. |
 
+Check `statuses` for individual crawl successes and failures, including failures without returned content.
+Join statuses to results by `id` when both provide one.
 Check `content_truncated`, `response_truncated`, and `omitted_result_count` before assuming the output
 is complete. The deployment may configure a lower response ceiling than the tool schema allows.
 
@@ -294,6 +302,7 @@ The default deployment policy is:
 | Search without content | 1 | Up to 5 results, one chunk per result |
 | Search with content | Not available | `include_content=true` requires BYOK |
 | Read webpage content | 2 per URL | Up to 3 URLs and 4,000 characters per page |
+| Highlights | Not available | Highlights require BYOK for both tools |
 
 The default server settings allow 50 credits per pseudonymous client IP per UTC day and 2 requests in
 any rolling one-second window. Operators may change these values. Client identities are stored in Redis

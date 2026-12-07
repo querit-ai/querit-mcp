@@ -7,6 +7,7 @@ from querit_mcp.auth import AuthMode, Credential
 from querit_mcp.config import Settings
 from querit_mcp.errors import FreeTierLimitError, QueritMCPError
 from querit_mcp.limiter import LimitDecision
+from querit_mcp.models import HighlightsOptions
 from querit_mcp.service import QueritService
 
 
@@ -67,6 +68,7 @@ async def test_search_maps_payload_and_public_response_for_byok(caplog: pytest.L
                         "site_name": "Example",
                         "site_icon": "https://example.com/icon.png",
                         "sentence": ["x" * 300],
+                        "highlights": ["Relevant passage"],
                         "internal_score": 0.9,
                     }
                 ]
@@ -93,16 +95,25 @@ async def test_search_maps_payload_and_public_response_for_byok(caplog: pytest.L
         exclude_domains=None,
         date_range="d7",
         countries=["united states"],
+        highlights=HighlightsOptions(query="topic", max_characters=250),
+        max_content_chars=200,
+        vertical="finance",
+        rank_preference="freshness",
     )
 
     path, payload, credential, request_id = api.calls[0]
     assert path == "/v1/search"
     assert payload["needContent"] is True
+    assert payload["contentMaxChars"] == 201
+    assert payload["highlights"] == {"query": "topic", "maxCharacters": 250}
+    assert payload["rank"] == {"preference": "freshness"}
+    assert payload["filters"]["vertical"] == "finance"
     assert payload["filters"]["sites"]["include"] == ["example.com"]
     assert credential.mode is AuthMode.BYOK
     assert request_id == "request-1"
     assert result.search_id == "9007199254740993"
-    assert result.results[0].sentences == ["x" * 256]
+    assert result.results[0].sentences == ["x" * 200]
+    assert result.results[0].highlights == ["Relevant passage"]
     assert result.results[0].sentences_truncated is True
     assert result.response_truncated is True
     assert "internal" not in result.model_dump_json()
@@ -135,32 +146,41 @@ async def test_anonymous_search_consumes_one_credit_and_server_key() -> None:
         exclude_domains=None,
         date_range=None,
         countries=None,
+        vertical="code",
+        resource_tags=["github"],
     )
 
     assert limiter.credits == [1]
+    assert api.calls[0][1]["filters"] == {"vertical": "code", "resourceTags": {"include": ["github"]}}
     assert api.calls[0][2] == Credential(AuthMode.ANONYMOUS_FREE, "Bearer server-key")
 
 
+@pytest.mark.parametrize(
+    "include_content, highlights, message", [(True, None, "include_content=false"), (False, True, "search highlights")]
+)
 @pytest.mark.asyncio
-async def test_anonymous_include_content_requires_byok_before_charging(caplog: pytest.LogCaptureFixture) -> None:
+async def test_anonymous_search_excerpts_require_byok_before_charging(
+    caplog: pytest.LogCaptureFixture, include_content: bool, highlights: bool | None, message: str
+) -> None:
     api = RecordingAPIClient({"error_code": 0, "results": {"result": []}})
     limiter = RecordingLimiter()
     service = QueritService(settings=anonymous_settings(), api_client=api, free_limiter=limiter)
     caplog.set_level("WARNING", logger="querit_mcp.service")
 
-    with pytest.raises(FreeTierLimitError, match="include_content=false"):
+    with pytest.raises(FreeTierLimitError, match=message):
         await service.search(
             headers={"x-querit-client-ip": "203.0.113.5"},
             request_id=None,
             query="query",
             count=5,
             chunks_per_doc=1,
-            include_content=True,
+            include_content=include_content,
             languages=None,
             include_domains=None,
             exclude_domains=None,
             date_range=None,
             countries=None,
+            highlights=highlights,
         )
 
     assert limiter.credits == []
@@ -199,6 +219,40 @@ async def test_anonymous_parameter_limit_fails_before_charging() -> None:
     assert limiter.credits == []
 
 
+@pytest.mark.parametrize(
+    "vertical, resource_tags, rank_preference, message",
+    [("code", None, "freshness", "rank_preference"), ("finance", ["github"], None, "resource_tags")],
+)
+@pytest.mark.asyncio
+async def test_incompatible_search_options_fail_before_charging(
+    vertical: str, resource_tags: list[str] | None, rank_preference: str | None, message: str
+) -> None:
+    api = RecordingAPIClient({})
+    limiter = RecordingLimiter()
+    service = QueritService(settings=anonymous_settings(), api_client=api, free_limiter=limiter)
+
+    with pytest.raises(QueritMCPError, match=message):
+        await service.search(
+            headers={"x-querit-client-ip": "203.0.113.5"},
+            request_id=None,
+            query="query",
+            count=1,
+            chunks_per_doc=1,
+            include_content=False,
+            languages=None,
+            include_domains=None,
+            exclude_domains=None,
+            date_range=None,
+            countries=None,
+            vertical=vertical,
+            resource_tags=resource_tags,
+            rank_preference=rank_preference,
+        )
+
+    assert limiter.credits == []
+    assert api.calls == []
+
+
 @pytest.mark.asyncio
 async def test_contents_merges_status_by_id_and_uses_metadata_url() -> None:
     api = RecordingAPIClient(
@@ -206,12 +260,13 @@ async def test_contents_merges_status_by_id_and_uses_metadata_url() -> None:
             "error_code": 0,
             "search_id": "search-1",
             "searchTime": 1.25,
-            "statuses": [{"id": "b", "status": "failed"}, {"id": "a", "status": "success"}],
+            "statuses": [{"id": "b", "status": "failed"}, {"id": "a", "status": "success"}, {"status": "failed"}],
             "results": [
                 {
                     "id": "a",
                     "content": "content",
                     "url": "https://fallback.example",
+                    "highlights": ["Relevant passage"],
                     "extrasMeta": {
                         "title": "Page",
                         "url": "https://canonical.example",
@@ -219,7 +274,8 @@ async def test_contents_merges_status_by_id_and_uses_metadata_url() -> None:
                         "siteName": "Canonical",
                         "siteIcon": "https://canonical.example/icon.png",
                     },
-                }
+                },
+                {"url": "https://unmatched.example", "content": "another page"},
             ],
         }
     )
@@ -232,13 +288,46 @@ async def test_contents_merges_status_by_id_and_uses_metadata_url() -> None:
         format="markdown",
         crawl_timeout=10,
         max_content_chars=8_000,
+        highlights=HighlightsOptions(max_characters=150),
     )
 
     assert result.results[0].status == "success"
     assert result.results[0].url == "https://canonical.example"
     assert result.results[0].metadata is not None
     assert result.results[0].metadata.publish_time == "2026-08-01"
+    assert result.results[0].highlights == ["Relevant passage"]
+    assert result.results[1].id is None
+    assert result.results[1].status is None
+    assert [(entry.id, entry.status) for entry in result.statuses] == [
+        ("b", "failed"),
+        ("a", "success"),
+        (None, "failed"),
+    ]
     assert api.calls[0][1]["extrasMeta"] is True
+    assert api.calls[0][1]["contentMaxChars"] == 8_001
+    assert api.calls[0][1]["highlights"] == {"maxCharacters": 150}
+
+
+@pytest.mark.asyncio
+async def test_anonymous_contents_uses_free_limit_when_content_length_is_omitted() -> None:
+    api = RecordingAPIClient({"results": [{"content": "文" * 301}]})
+    limiter = RecordingLimiter()
+    service = QueritService(
+        settings=anonymous_settings(mcp_free_contents_max_chars=300), api_client=api, free_limiter=limiter
+    )
+
+    result = await service.contents(
+        headers={"x-querit-client-ip": "203.0.113.5"},
+        request_id=None,
+        urls=["https://example.com"],
+        format="markdown",
+        crawl_timeout=10,
+    )
+
+    assert limiter.credits == [2]
+    assert api.calls[0][1]["contentMaxChars"] == 301
+    assert result.results[0].content == "文" * 300
+    assert result.results[0].content_truncated is True
 
 
 @pytest.mark.parametrize(

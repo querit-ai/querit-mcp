@@ -1,7 +1,10 @@
+import json
 from types import SimpleNamespace
 from typing import cast
 
 import pytest
+import respx
+from httpx import Response
 from mcp.server.context import ServerRequestContext
 from mcp.server.mcpserver import Context
 from mcp.server.session import ServerSession
@@ -32,6 +35,7 @@ async def test_mcp_lists_structured_search_and_contents_tools() -> None:
     include_content = tools["querit_search"].input_schema["properties"]["include_content"]
     assert "requires a user-provided Querit API Key" in include_content["description"]
     assert tools["querit_contents"].output_schema is not None
+    assert "statuses" in tools["querit_contents"].output_schema["properties"]
     assert "max_content_chars" in tools["querit_contents"].input_schema["properties"]
 
 
@@ -54,6 +58,55 @@ async def test_mcp_converts_pydantic_result_to_structured_content() -> None:
     assert result.structured_content is not None
     assert result.structured_content["query"] == "hello"
     assert result.structured_content["results"][0]["title"] == "Result"
+
+
+def test_streamable_http_forwards_highlights_and_returns_crawl_statuses() -> None:
+    headers = {
+        "Authorization": "Bearer test-key",
+        "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": "2025-11-25",
+    }
+    with respx.mock(base_url="https://api.querit.ai") as upstream:
+        search = upstream.post("/v1/search").mock(
+            return_value=Response(200, json={"results": {"result": [{"highlights": ["Search excerpt"]}]}})
+        )
+        contents = upstream.post("/v1/contents").mock(
+            return_value=Response(200, json={"results": [], "statuses": [{"id": "failed-page", "status": "failed"}]})
+        )
+
+        with TestClient(create_app()) as client:
+            search_call = client.post(
+                "/mcp",
+                headers=headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "querit_search", "arguments": {"query": "example", "highlights": True}},
+                },
+            )
+            contents_call = client.post(
+                "/mcp",
+                headers=headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "querit_contents",
+                        "arguments": {"urls": ["https://example.com"], "highlights": {"max_characters": 500}},
+                    },
+                },
+            )
+
+    assert search_call.status_code == 200
+    assert search_call.json()["result"]["structuredContent"]["results"][0]["highlights"] == ["Search excerpt"]
+    assert json.loads(search.calls.last.request.content)["highlights"] is True
+    assert contents_call.status_code == 200
+    assert contents_call.json()["result"]["structuredContent"]["statuses"] == [
+        {"id": "failed-page", "status": "failed"}
+    ]
+    assert json.loads(contents.calls.last.request.content)["highlights"] == {"maxCharacters": 500}
 
 
 def test_health_and_readiness_routes() -> None:

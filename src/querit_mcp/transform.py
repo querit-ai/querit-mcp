@@ -9,6 +9,7 @@ from querit_mcp.models import (
     ContentsMetadata,
     ContentsOutput,
     ContentsResult,
+    ContentsStatus,
     SearchOutput,
     SearchResult,
 )
@@ -24,14 +25,7 @@ def _optional_string(value: Any) -> str | None:
     return None
 
 
-def _required_id(value: Any) -> str:
-    normalized = _optional_string(value)
-    if normalized is None or not normalized:
-        raise UpstreamError("Querit API returned an incompatible contents result without an id.")
-    return normalized
-
-
-def _sentence_list(value: Any) -> list[str] | None:
+def _optional_string_list(value: Any) -> list[str] | None:
     if value is None:
         return None
     if isinstance(value, str):
@@ -46,19 +40,15 @@ def _truncate_sentences(sentences: list[str] | None, limit: int) -> tuple[list[s
         return None, False
     remaining = limit
     output: list[str] = []
-    truncated = False
     for sentence in sentences:
-        if remaining <= 0:
-            truncated = True
-            break
         if len(sentence) <= remaining:
             output.append(sentence)
             remaining -= len(sentence)
             continue
-        output.append(sentence[:remaining])
-        remaining = 0
-        truncated = True
-    return output, truncated
+        if remaining:
+            output.append(sentence[:remaining])
+        return output, True
+    return output, False
 
 
 def _truncate_text(value: str | None, limit: int) -> tuple[str | None, bool]:
@@ -85,6 +75,9 @@ def _fit_contents_response(output: ContentsOutput, max_chars: int) -> ContentsOu
     while output.results and _serialized_size(output) > max_chars:
         output.results.pop()
         output.omitted_result_count += 1
+        output.response_truncated = True
+    while output.statuses and _serialized_size(output) > max_chars:
+        output.statuses.pop()
         output.response_truncated = True
     return output
 
@@ -114,7 +107,7 @@ def map_search_response(
         if not isinstance(raw, dict):
             continue
         sentences, truncated = _truncate_sentences(
-            _sentence_list(raw.get("sentence")),
+            _optional_string_list(raw.get("sentence")),
             max_item_content_chars,
         )
         results.append(
@@ -127,6 +120,7 @@ def map_search_response(
                 site_icon=_optional_string(raw.get("site_icon")),
                 sentences=sentences,
                 sentences_truncated=truncated,
+                highlights=_optional_string_list(raw.get("highlights")),
             )
         )
 
@@ -146,14 +140,18 @@ def map_contents_response(
     max_response_chars: int,
 ) -> ContentsOutput:
     raw_statuses = body.get("statuses", [])
-    statuses: dict[str, str | None] = {}
+    statuses: list[ContentsStatus] = []
+    statuses_by_id: dict[str, str] = {}
     if isinstance(raw_statuses, list):
         for raw_status in raw_statuses:
             if not isinstance(raw_status, dict):
                 continue
-            status_id = _optional_string(raw_status.get("id"))
-            if status_id and status_id not in statuses:
-                statuses[status_id] = _optional_string(raw_status.get("status"))
+            status_id = _optional_string(raw_status.get("id")) or None
+            status = _optional_string(raw_status.get("status"))
+            if status is not None:
+                statuses.append(ContentsStatus(id=status_id, status=status))
+                if status_id is not None:
+                    statuses_by_id.setdefault(status_id, status)
 
     raw_results = body.get("results", [])
     if not isinstance(raw_results, list):
@@ -163,7 +161,7 @@ def map_contents_response(
     for raw in raw_results:
         if not isinstance(raw, dict):
             continue
-        result_id = _required_id(raw.get("id"))
+        result_id = _optional_string(raw.get("id")) or None
         raw_metadata = raw.get("extrasMeta")
         metadata = None
         if isinstance(raw_metadata, dict):
@@ -178,11 +176,12 @@ def map_contents_response(
         results.append(
             ContentsResult(
                 id=result_id,
-                status=statuses.get(result_id),
+                status=statuses_by_id.get(result_id) if result_id is not None else None,
                 url=(metadata.url if metadata else None) or _optional_string(raw.get("url")),
                 content=content,
                 metadata=metadata,
                 content_truncated=content_truncated,
+                highlights=_optional_string_list(raw.get("highlights")),
             )
         )
 
@@ -196,5 +195,6 @@ def map_contents_response(
         search_id=_optional_string(body.get("search_id")),
         search_time=search_time,
         results=results,
+        statuses=statuses,
     )
     return _fit_contents_response(output, max_response_chars)
