@@ -22,13 +22,18 @@ Search the live web. Default to this tool before retrieving complete pages.
 | --- | --- | --- | --- |
 | `query` | string | required | 1-2,000 characters after validation; must not be blank. |
 | `count` | integer | `5` | 1-100; anonymous maximum is 5. |
-| `chunks_per_doc` | integer | `1` | 1-3; anonymous calls require exactly 1. |
+| `chunks_per_doc` | integer | `1` | Legacy chunks per result, 1–3. Prefer `highlights` for relevant passages. Anonymous calls require 1. |
 | `include_content` | boolean | `false` | Adds content sentences when available; requires BYOK. Anonymous calls must use `false`. |
 | `languages` | string array or null | null | Up to 7 supported values. |
 | `include_domains` | string array or null | null | Up to 100 hostnames without scheme, port, or path. |
 | `exclude_domains` | string array or null | null | Up to 100 hostnames without scheme, port, or path. |
 | `date_range` | string or null | null | `dN`, `wN`, `mN`, `yN`, or `YYYY-MM-DDtoYYYY-MM-DD`. |
 | `countries` | string array or null | null | Up to 17 supported values. |
+| `vertical` | string or null | null | `code` or `finance`. |
+| `resource_tags` | string array or null | null | `github` or `qa`. Requires `vertical="code"`. |
+| `rank_preference` | string or null | null | `relevance` or `freshness`. Unavailable with `vertical="code"`. |
+| `highlights` | boolean, object, or null | null | Requires BYOK. Use `true` or an object with optional `query` and `max_characters` (100–8,000 per passage). |
+| `max_content_chars` | integer or null | deployment limit | 1–100,000 per result, subject to deployment limits. Requires `include_content=true`. |
 
 Supported languages:
 
@@ -72,6 +77,7 @@ results[]
   site_icon?
   sentences[]?
   sentences_truncated
+  highlights[]?
 omitted_result_count
 response_truncated
 ```
@@ -90,7 +96,8 @@ Retrieve content and metadata for known webpage URLs.
 | `urls` | string array | required | 1-10 valid HTTP/HTTPS URLs without userinfo; anonymous maximum is 3. |
 | `format` | string | `markdown` | `markdown`, `text`, or `html`. |
 | `crawl_timeout` | integer | `10` | 1-60 seconds; anonymous maximum is 15. |
-| `max_content_chars` | integer | `8000` | Schema range 256-100,000; also capped by the deployment, anonymous maximum 4,000. |
+| `max_content_chars` | integer or null | `4000` anonymous, `8000` BYOK | Schema range 1–100,000. Deployment settings can adjust the default and cap. |
+| `highlights` | object or null | null | Requires BYOK. Set optional `query` and `max_characters` (100–8,000 total per URL). |
 
 Example:
 
@@ -112,7 +119,7 @@ Example:
 search_id?
 search_time?
 results[]
-  id
+  id?
   status?
   url?
   content?
@@ -123,11 +130,16 @@ results[]
     site_name?
     site_icon?
   content_truncated
+  highlights[]?
+statuses[]
+  id?
+  status
 omitted_result_count
 response_truncated
 ```
 
-The server may remove trailing results to fit the configured response ceiling.
+`statuses` includes failures even when `results` has no matching page. Join by `id` where available.
+The server may omit trailing entries to fit the configured response ceiling.
 
 ## Default Anonymous Policy
 
@@ -136,6 +148,7 @@ The server may remove trailing results to fit the configured response ceiling.
 | Search with `include_content=false` | 1 | `count<=5`, `chunks_per_doc=1` |
 | Search with `include_content=true` | Not available | Rejected for anonymous access; configure BYOK |
 | Contents | 2 per URL | At most 3 URLs, 4,000 characters per page, timeout at most 15 seconds |
+| Highlights | Not available | Configure BYOK for either tool |
 
 The default deployment settings allow 50 credits per pseudonymous client IP per UTC day and 2 requests
 in any rolling one-second window. Operators may change the policy.

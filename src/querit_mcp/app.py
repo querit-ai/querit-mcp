@@ -25,7 +25,7 @@ from querit_mcp.config import Settings, get_settings
 from querit_mcp.limiter import RedisFreeTierLimiter
 from querit_mcp.logging_config import log_event
 from querit_mcp.middleware import ClientIPMiddleware
-from querit_mcp.models import ContentsOutput, SearchOutput
+from querit_mcp.models import ContentsOutput, HighlightsOptions, SearchOutput
 from querit_mcp.service import QueritService
 
 Language = Literal["english", "japanese", "korean", "german", "french", "spanish", "portuguese"]
@@ -154,7 +154,10 @@ def create_mcp_server(settings: Settings) -> MCPServer[AppState]:
         query: Annotated[str, Field(min_length=1, max_length=2_000, description="Search query or question")],
         ctx: Context[AppState],
         count: Annotated[int, Field(ge=1, le=100, description="Maximum number of search results")] = 5,
-        chunks_per_doc: Annotated[int, Field(ge=1, le=3, description="Content chunks per result")] = 1,
+        chunks_per_doc: Annotated[
+            int,
+            Field(ge=1, le=3, description="Legacy content chunks per result. Use highlights for relevant excerpts."),
+        ] = 1,
         include_content: Annotated[
             bool,
             Field(description="Return content sentences when available; requires a user-provided Querit API Key"),
@@ -179,6 +182,26 @@ def create_mcp_server(settings: Settings) -> MCPServer[AppState]:
             list[Country] | None,
             Field(max_length=17, description="Countries to include"),
         ] = None,
+        highlights: Annotated[
+            bool | HighlightsOptions | None,
+            Field(description="Extract relevant passages with a user-provided Querit API Key"),
+        ] = None,
+        max_content_chars: Annotated[
+            int | None,
+            Field(ge=1, le=100_000, description="Character limit per result when include_content is true"),
+        ] = None,
+        vertical: Annotated[
+            Literal["code", "finance"] | None,
+            Field(description="Restrict results to a search vertical"),
+        ] = None,
+        resource_tags: Annotated[
+            list[Literal["github", "qa"]] | None,
+            Field(max_length=2, description="Match any of these resource tags in the code vertical"),
+        ] = None,
+        rank_preference: Annotated[
+            Literal["relevance", "freshness"] | None,
+            Field(description="Boost a ranking signal. Unavailable in the code vertical."),
+        ] = None,
     ) -> SearchOutput:
         return await ctx.request_context.lifespan_context.service.search(
             headers=ctx.headers,
@@ -192,6 +215,11 @@ def create_mcp_server(settings: Settings) -> MCPServer[AppState]:
             exclude_domains=exclude_domains,
             date_range=date_range,
             countries=countries,
+            highlights=highlights,
+            max_content_chars=max_content_chars,
+            vertical=vertical,
+            resource_tags=resource_tags,
+            rank_preference=rank_preference,
         )
 
     @server.tool(
@@ -214,9 +242,13 @@ def create_mcp_server(settings: Settings) -> MCPServer[AppState]:
         format: Annotated[ContentFormat, Field(description="Content output format")] = "markdown",
         crawl_timeout: Annotated[int, Field(ge=1, le=60, description="Upstream crawl timeout in seconds")] = 10,
         max_content_chars: Annotated[
-            int,
-            Field(ge=256, le=100_000, description="Maximum returned characters per webpage"),
-        ] = 8_000,
+            int | None,
+            Field(ge=1, le=100_000, description="Characters per page. Defaults to 4000 anonymous or 8000 with a Key."),
+        ] = None,
+        highlights: Annotated[
+            HighlightsOptions | None,
+            Field(description="Extract relevant passages with a user-provided Querit API Key"),
+        ] = None,
     ) -> ContentsOutput:
         return await ctx.request_context.lifespan_context.service.contents(
             headers=ctx.headers,
@@ -225,6 +257,7 @@ def create_mcp_server(settings: Settings) -> MCPServer[AppState]:
             format=format,
             crawl_timeout=crawl_timeout,
             max_content_chars=max_content_chars,
+            highlights=highlights,
         )
 
     @server.custom_route("/healthz", methods=["GET"], include_in_schema=False)
