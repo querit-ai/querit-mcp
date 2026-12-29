@@ -1,0 +1,26 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.querit-ai/querit-mcp",
+  "title": "Querit",
+  "description": "Search the web and extract page content with optional Querit API key authentication.",
+  "repository": {
+    "url": "https://github.com/querit-ai/querit-mcp",
+    "source": "github"
+  },
+  "websiteUrl": "https://www.querit.ai/en/docs/overview/quickstart",
+  "version": "0.1.0",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.querit.ai/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Optional. For your own quota, enter Bearer followed by a space and your Querit API key.",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

@@ -37,3 +37,13 @@ Deprecation warnings fail the test suite. Replace deprecated APIs rather than su
 Pull requests should explain the user-visible behavior, security or quota impact, tests performed, and any deployment changes. Keep unrelated refactors in separate pull requests.
 
 Do not use public issues or pull requests to report vulnerabilities. Follow [SECURITY.md](SECURITY.md).
+
+## Publishing the hosted server listing
+
+Run `mcp-publisher validate` from the repository root to check `server.json`.
+After verifying the hosted endpoint, an authorized maintainer can publish the
+manifest by pushing an annotated `registry-v<version>` tag on the reviewed
+commit. The version must match `server.json`. The workflow uses GitHub OIDC
+and requires no stored registry token. Ordinary server release tags do not
+publish the listing. Published versions are immutable, so use a new version
+for metadata changes.
