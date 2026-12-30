@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- MCP Registry manifest and a dedicated tag workflow for publishing the hosted endpoint.
 - Initial Streamable HTTP MCP server with `querit_search` and `querit_contents`.
 - Anonymous free-tier support with Redis-backed limits and optional BYOK authentication.
 - Health endpoints, container build, tests, static analysis, and deployment guidance.

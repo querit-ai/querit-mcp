@@ -1,0 +1,37 @@
+name: Publish MCP Registry entry
+
+on:
+  push:
+    tags: ['registry-v*']
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    if: github.repository == 'querit-ai/querit-mcp'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check release tag and manifest
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF_NAME" = "registry-v$(jq -er .version server.json)"
+          jq -e '.name == "io.github.querit-ai/querit-mcp" and .remotes[0].url == "https://mcp.querit.ai/mcp"' server.json
+      - name: Verify and install mcp-publisher
+        run: |
+          set -euo pipefail
+          archive=mcp-publisher_linux_amd64.tar.gz
+          curl -fsSL --retry 3 "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.50/$archive" -o "$archive"
+          echo "7a76f23fb02bf81b974dd01722be76c9f6bfb57c9a4ff4752d8d6c13869c6592  $archive" | sha256sum -c -
+          tar -xzf "$archive" mcp-publisher
+      - name: Publish with GitHub OIDC
+        run: |
+          set -euo pipefail
+          ./mcp-publisher validate
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish
